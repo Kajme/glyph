@@ -9951,6 +9951,18 @@ impl Assigner<'_> {
             self.check_array_exhaustiveness(arms, match_span, deferred);
             return;
         }
+        // `is` and literal arms never take every value of an `unknown`, which
+        // may hold anything, or the null of a `Nullable` (D45), so a match of
+        // only those needs a catch-all. Variant arms over a `Nullable` of a
+        // tagged union are counted by the usefulness pass (G739).
+        let nullable = self.nullable_inner(scrutinee_ty).is_some();
+        if (nullable || matches!(self.canonicalize_aliases(scrutinee_ty), Ty::UnknownTop))
+            && arms.iter().all(|a| self.tests_some_values(&a.pattern))
+        {
+            let shown = crate::display_ty(scrutinee_ty);
+            self.check_value_exhaustiveness("value", &shown, nullable, scrutinee, arms, match_span);
+            return;
+        }
         // A `bool` match, either by the scrutinee's statically-known type or —
         // when the scrutinee is a comparison/boolean expression that types as
         // `Unknown` — recovered from the arms: a `true`/`false` literal pattern
@@ -10041,7 +10053,6 @@ impl Assigner<'_> {
             // literals, and a scrutinee with no type at all is `?`. The arms'
             // kind still picks the domain and the help.
             let shown = crate::display_ty(scrutinee_ty);
-            let nullable = self.nullable_inner(scrutinee_ty).is_some();
             self.check_value_exhaustiveness(kind, &shown, nullable, scrutinee, arms, match_span);
             return;
         }
@@ -10523,7 +10534,8 @@ impl Assigner<'_> {
     /// alone leave the rest of the unbounded domain uncovered, which the emitter
     /// lowers to a throwing `switch` `default`.
     ///
-    /// `kind` is the domain (`number`, `bigint` or `string`), `shown` the
+    /// `kind` is the domain (`number`, `bigint` or `string`, or `value` for an
+    /// `unknown` or a `Nullable`, whose arms may be of any kind), `shown` the
     /// scrutinee's type as the message names it, and `nullable` whether it
     /// is a `Nullable`, which literal arms never cover (D92, record 251).
     fn check_value_exhaustiveness(
@@ -10546,6 +10558,11 @@ impl Assigner<'_> {
             self.errors.push(TypeError::NonExhaustiveValueMatch {
                 type_name: shown.to_string(),
                 others: match nullable {
+                    true if [true, false].iter().all(|b| {
+                        arms.iter().any(|a| {
+                            matches!(&a.pattern, Pattern::Literal { value: LiteralPattern::Bool(v), .. } if v == b)
+                        })
+                    }) => "null",
                     true => "null and the other values",
                     false => "the other values",
                 },
@@ -10553,6 +10570,18 @@ impl Assigner<'_> {
                 within: None,
                 span: match_span,
             });
+        }
+    }
+
+    /// Whether a top-level pattern takes only some values, of any type: a
+    /// literal, or an `is` naming a type that is not `unknown` itself.
+    fn tests_some_values(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Literal { .. } => true,
+            Pattern::IsType { ty, .. } => {
+                !matches!(self.canonicalize_aliases(&self.lowerer.lower(ty)), Ty::UnknownTop)
+            }
+            _ => false,
         }
     }
 
@@ -27332,6 +27361,50 @@ fn main(n: number) -> number {
             errs.iter().any(|e| e.code() == "E0218"),
             "an open number match should be E0218; got: {errs:?}"
         );
+
+        // So is `unknown`, whatever the arms test, and null is a value of a
+        // `Nullable` that neither a literal nor an `is` takes. Both threw
+        // "non-exhaustive match" at run time. A value the checker has no type
+        // for is not judged, nor is an `is` over an inline union.
+        let open = [
+            ("unknown", "is int => 1, is string => 2,", "`unknown`: no catch-all for the other values"),
+            ("unknown", "true => 1, false => 2,", "`unknown`: no catch-all for the other values"),
+            ("Raw", "is User => 1,", "`Raw`: no catch-all for the other values"),
+            ("Nullable<bool>", "true => 1, false => 2,", "`Nullable<bool>`: no catch-all for null"),
+            ("Flag", "true => 1,", "`Flag`: no catch-all for null and the other values"),
+            ("Nullable<string>", "is string => 1,", "`Nullable<string>`: no catch-all for null and the other values"),
+            ("Nullable<Shape>", "is Shape => 1,", "`Nullable<Shape>`: no catch-all for null and the other values"),
+            (
+                "Option<Nullable<bool>>",
+                "Some(true) => 1, Some(false) => 2, None => 3,",
+                "`Option<Nullable<bool>>`: the payload of `Some`: no arm takes null; `Some(null)` is not matched",
+            ),
+            (
+                "Option<unknown>",
+                "Some(\"a\") => 1, None => 3,",
+                "`Option<unknown>`: the payload of `Some`: no arm takes the other values; `Some(null)` is not matched",
+            ),
+        ];
+        let decls = "module x\ntype User = { id: string }\ntype Raw = unknown\ntype Flag = Nullable<bool>\ntype Shape = Dot | Line(int)\n";
+        for (ty, arms, message) in open {
+            let errs = ty_errors_of(&format!("{decls}fn f(v: {ty}) -> number {{\n  return match v {{ {arms} }}\n}}\n"));
+            assert!(
+                matches!(&errs[..], [e] if e.code() == "E0218" && e.to_string() == format!("non-exhaustive match on {message}")),
+                "{ty} {{ {arms} }}: {errs:?}"
+            );
+        }
+        for (ty, arms) in [
+            ("unknown", "is int => 1, else => 2,"),
+            ("unknown", "true => 1, other => 2,"),
+            ("unknown", "is unknown => 1,"),
+            ("Nullable<bool>", "true => 1, false => 2, else => 3,"),
+            ("Option<Nullable<bool>>", "Some(true) => 1, Some(_) => 2, None => 3,"),
+            ("bool | string", "is bool => 1, is string => 2,"),
+            ("extern_ts(\"any\")", "is bool => 1, is string => 2,"),
+        ] {
+            let errs = ty_errors_of(&format!("{decls}fn f(v: {ty}) -> number {{\n  return match v {{ {arms} }}\n}}\n"));
+            assert!(errs.is_empty(), "{ty} {{ {arms} }}: {errs:?}");
+        }
     }
 
     #[test]

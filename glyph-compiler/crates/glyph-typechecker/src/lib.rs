@@ -3557,6 +3557,12 @@ impl TypeError {
             TypeError::NonExhaustiveBoolMatch { .. } => {
                 "Cover both `true` and `false`, or add an `else` arm."
             }
+            TypeError::NonExhaustiveValueMatch { type_name, .. } if type_name == "unknown" => {
+                "Add an `else` arm. An `unknown` value may be anything, so arms that name types or literals can never be exhaustive."
+            }
+            TypeError::NonExhaustiveValueMatch { others, .. } if *others == "null" => {
+                "Add an `else` arm. A `Nullable` is null or a value (D45), and no literal takes null."
+            }
             TypeError::NonExhaustiveValueMatch { .. } => {
                 "Add an `else` arm. A `number`/`string` match with only literal arms can never be exhaustive."
             }
@@ -3785,6 +3791,11 @@ impl TypeError {
             TypeError::UnusedResult { .. } => Some(
                 "Errors in Glyph are values, not exceptions: a dropped `Result` is a dropped error path. Making the discard explicit keeps failures visible.",
             ),
+            TypeError::NonExhaustiveValueMatch { type_name, others, .. }
+                if type_name == "unknown" || *others == "null" =>
+            {
+                Some("A value no arm takes falls through to the emitted `throw`, so the match fails at runtime.")
+            }
             TypeError::NonExhaustiveValueMatch { .. } => Some(
                 "`number` and `string` are unbounded, so literal arms can never cover every value; the emitted `switch` `default` throws at runtime.",
             ),

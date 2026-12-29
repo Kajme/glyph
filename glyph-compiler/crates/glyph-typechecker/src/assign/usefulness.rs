@@ -69,6 +69,9 @@ enum Lit {
     Str,
     Num,
     Big,
+    /// Literals of any kind, which null is not: a `Nullable<bool>`, or a
+    /// declared `unknown`.
+    Any,
 }
 
 enum Shape {
@@ -259,6 +262,8 @@ impl Assigner<'_> {
                     (Lit::Num, true) => "null and the other numbers",
                     (Lit::Big, false) => "the other bigints",
                     (Lit::Big, true) => "null and the other bigints",
+                    (Lit::Any, false) => "the other values",
+                    (Lit::Any, true) => "null",
                 },
                 widened_let: None,
                 within,
@@ -671,6 +676,15 @@ impl Assigner<'_> {
             }
             _ => {}
         }
+        // A declared `unknown` may hold anything, so literals never complete it.
+        if cells.clone().any(|c| matches!(c, Cell::Pat(Pattern::Literal { .. })))
+            && matches!(self.canonicalize_aliases(&ty), Ty::UnknownTop)
+        {
+            return Shape::Unbounded {
+                kind: Lit::Any,
+                nullable: false,
+            };
+        }
         if self.nullable_inner(&ty).is_some() {
             // Literal arms never take null (D92), so a `Nullable` tested by
             // literals needs a catch-all, as at the top.
@@ -683,6 +697,10 @@ impl Assigner<'_> {
                     value: LiteralPattern::Number(n),
                     ..
                 }) => Some(if n.ends_with('n') { Lit::Big } else { Lit::Num }),
+                Cell::Pat(Pattern::Literal {
+                    value: LiteralPattern::Bool(_),
+                    ..
+                }) => Some(Lit::Any),
                 _ => None,
             });
             return match kind {
@@ -779,15 +797,22 @@ fn head_of<'p>(shape: &Shape, cell: Cell<'p>) -> Head<'p> {
                     value: LiteralPattern::String(s),
                     ..
                 },
-                Lit::Str,
+                Lit::Str | Lit::Any,
             ) => Head::Ctor(Ctor::Lit(format!("{s:?}")), Vec::new()),
             (
                 Pattern::Literal {
                     value: LiteralPattern::Number(n),
                     ..
                 },
-                Lit::Num | Lit::Big,
+                Lit::Num | Lit::Big | Lit::Any,
             ) => Head::Ctor(Ctor::Lit(n.clone()), Vec::new()),
+            (
+                Pattern::Literal {
+                    value: LiteralPattern::Bool(b),
+                    ..
+                },
+                Lit::Any,
+            ) => Head::Ctor(Ctor::Lit(b.to_string()), Vec::new()),
             _ => Head::Wild,
         },
         Shape::Array { .. } => match pat {
@@ -1016,6 +1041,7 @@ fn fresh_literal(kind: Lit, taken: &[&str]) -> String {
                 .expect("an unbounded supply")
                 .to_string()
         }
+        Lit::Any => "null".to_string(),
         Lit::Big => (0..)
             .map(|i: i64| format!("{i}n"))
             .find(|s| !taken.contains(s.as_str()))
