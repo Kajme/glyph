@@ -32,6 +32,10 @@ declare function __glyph_eq(a: unknown, b: unknown): boolean;
 /// 4.9 floor the runtime compiles on.
 declare function __glyph_key<K extends {} | null | undefined>(container: unknown, key: K): K;
 
+/// The key of a write `c[k] = v`, handed back unchanged unless `c` is an array
+/// and `k` a number that is no index. Typed as `__glyph_key` is.
+declare function __glyph_slot<K extends {} | null | undefined>(container: unknown, key: K): K;
+
 /// Holds a container that is not a plain name while its key is checked,
 /// written `(__glyph$held = c)[__glyph_key(__glyph$held, k)]`, so `c` is
 /// evaluated once and before `k` (G576). It is read back before `k` runs.

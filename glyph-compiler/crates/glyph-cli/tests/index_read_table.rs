@@ -427,7 +427,8 @@ pub fn main() -> void {\n\
 /// Record 210's conditions 2 and 3, run: a container that is not a plain
 /// name is evaluated once and before its key, a read nested in the key does
 /// not disturb the outer one, and an index past the end of an array still
-/// throws the G30 `RangeError`.
+/// throws the G30 `RangeError`. A write past the end grows the array, and one
+/// at an index no array has throws where it once set a property nothing reads.
 #[test]
 fn a_read_evaluates_its_container_once_and_keeps_the_bounds_check() {
     if !glyph_cli::test_support::js_toolchain_available() {
@@ -460,6 +461,26 @@ fn a_read_evaluates_its_container_once_and_keeps_the_bounds_check() {
         stderr.contains("RangeError: index 3 is out of range for an array of length 3"),
         "{stderr}"
     );
+
+    for (index, key) in [("(xs.length - 2) / 2", "1.5"), ("0 - 1", "-1"), ("-1", "-1")] {
+        let program = format!(
+            "module main\n\npub fn main() -> void {{\n  let xs = [1, 2, 3, 4]\n  let box = {{ xs: xs }}\n  \
+             mut box.xs[xs.length] = 5\n  print(number.to_string(xs[4]))\n  \
+             mut box.xs[{index}] = 99\n  print(\"lost\")\n}}\n"
+        );
+        std::fs::write(root.join("src").join("main.glyph"), program).expect("write module");
+        let out = Command::new(env!("CARGO_BIN_EXE_glyph"))
+            .args(["run", "."])
+            .current_dir(&root)
+            .output()
+            .expect("run glyph run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "5\n", "{index}:\n{stderr}");
+        assert!(
+            stderr.contains(&format!("RangeError: cannot write to index {key} of an array")),
+            "{index}:\n{stderr}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -3578,6 +3578,12 @@ impl<'a> Emitter<'a> {
     /// call is marked with the key's span, so a `tsc` error at the key lands
     /// on the key.
     fn index_read(&self, object: &Expr, obj: String, index: &Expr) -> Result<String, EmitError> {
+        self.checked_index(object, obj, index, "__glyph_key")
+    }
+
+    /// `obj[index]` with the index passed through the runtime helper `check`,
+    /// as `index_read` describes.
+    fn checked_index(&self, object: &Expr, obj: String, index: &Expr, check: &str) -> Result<String, EmitError> {
         let key = self.expr(index)?;
         let (base, again) = match object {
             Expr::Ident { name, span } if !self.is_json_named_parse(name, *span) => {
@@ -3589,7 +3595,7 @@ impl<'a> Emitter<'a> {
             ),
         };
         let check = self.wrap_mark(
-            format!("__glyph_key({again}, {key})"),
+            format!("{check}({again}, {key})"),
             index.span(),
             MappedKind::Expr,
         );
@@ -3598,17 +3604,41 @@ impl<'a> Emitter<'a> {
 
     /// An assignment target, rendered without the bounds check a read gets.
     ///
-    /// `mut xs[i] = v` emits `xs[i] = v`, with no key check: writing past the
-    /// end of an array is not the bug G30 is about. It grows the array rather
-    /// than handing back a value that was never there.
+    /// Writing past the end of an array is not the bug G30 is about: it grows
+    /// the array rather than handing back a value that was never there. A
+    /// fractional or negative index is one, since JavaScript then sets a
+    /// property no element read, length or loop ever sees, so the key goes
+    /// through `__glyph_slot`, which refuses it. `mut xs[0] = v` and a write
+    /// to a `Record`, whose keys may be any number, stay a plain `c[k] = v`.
     fn lvalue(&mut self, e: &Expr) -> Result<String, EmitError> {
         match e {
-            Expr::Index { object, index, .. } => Ok(format!(
-                "{}[{}]",
-                self.expr(object)?,
-                self.expr(index)?
-            )),
+            Expr::Index { object, index, .. } => {
+                let obj = self.expr(object)?;
+                if self.is_plain_slot(object, index) {
+                    return Ok(format!("{obj}[{}]", self.expr(index)?));
+                }
+                self.checked_index(object, obj, index, "__glyph_slot")
+            }
             other => self.expr(other),
+        }
+    }
+
+    /// Whether writing `object[index]` cannot miss the elements of an array:
+    /// the index is a written whole number or a string, or the container is a
+    /// `Record` map, written out or under a name of this module.
+    fn is_plain_slot(&self, object: &Expr, index: &Expr) -> bool {
+        match index {
+            Expr::Number { raw, .. } if raw.chars().all(|c| c.is_ascii_digit()) => true,
+            Expr::String { .. } => true,
+            _ => {
+                let ty = resolve_alias_chain(self.module, self.resolved, &self.lowerer, self.types.get(object.span()));
+                let ty = match direct_type_decl(self.module, self.resolved, &ty) {
+                    Some(td) => self.lowerer.lower(&td.body),
+                    None => ty,
+                };
+                matches!(self.types.get(index.span()), Ty::Prim(Primitive::String))
+                    || prelude_app(self.prelude, &ty, "Record").is_some()
+            }
         }
     }
 
@@ -13659,7 +13689,8 @@ pub type Box<T> = { v: T, kids: Array<Box<T>> }
 
     /// Any other container is held before its key runs, so it is evaluated
     /// once and in source order, a read nested in the key included. An
-    /// assignment target is still written bare.
+    /// assignment target is written bare where its key can only be an index or
+    /// the key of a map, and through the write's own check elsewhere.
     #[test]
     fn a_read_of_anything_else_holds_the_container_once() {
         let ts = emit(
@@ -13678,6 +13709,28 @@ pub type Box<T> = { v: T, kids: Array<Box<T>> }
             ),
             "got:\n{ts}"
         );
+        let ts = emit(
+            "module m\n\
+             type Box = { xs: Array<number>, m: Record<number, int> }\n\
+             type Row = Array<number>\n\
+             type Map = Record<number, int>\n\
+             fn f(b: Box, r: Row, m: Map, i: number) -> void {\n\
+             \x20 mut r[i] = 1\n\
+             \x20 mut b.xs[i / 2] = 2\n\
+             \x20 mut b.m[i / 2] = 3\n\
+             \x20 mut m[i] = 4\n\
+             \x20 mut m[1.5] = 5\n\
+             }\n",
+        );
+        for line in [
+            "r[__glyph_slot(r, i)] = 1;",
+            "(__glyph$held = b.xs)[__glyph_slot(__glyph$held, (i / 2))] = 2;",
+            "b.m[(i / 2)] = 3;",
+            "m[i] = 4;",
+            "m[1.5] = 5;",
+        ] {
+            assert!(ts.contains(&format!("\n  {line}\n")), "{line}; got:\n{ts}");
+        }
     }
 
     /// Contextual typing (D55) made this reachable from an omitted lambda

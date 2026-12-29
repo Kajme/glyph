@@ -70,6 +70,18 @@ function __glyph_key<K>(container: unknown, key: K): K {
   return key;
 }
 
+// The key of a write `mut xs[i] = v`. An index past the end grows the array, as
+// in JavaScript. A fractional or negative one would set a property that is no
+// element, so the value would be lost without a word; it throws instead.
+function __glyph_slot<K>(container: unknown, key: K): K {
+  if (Array.isArray(container) && typeof key === "number") {
+    if (!Number.isInteger(key) || key < 0) {
+      throw new RangeError(`cannot write to index ${key} of an array: an index is a whole number from 0`);
+    }
+  }
+  return key;
+}
+
 // `==` compares by structure (D42). A value that refers back to itself
 // compares as far as the structure goes: a pair already being compared on the
 // current path counts as equal, so two cyclic values of the same shape are
@@ -161,5 +173,6 @@ g.print = print;
 g.assert = assert;
 g.__glyph_eq = __glyph_eq;
 g.__glyph_key = __glyph_key;
+g.__glyph_slot = __glyph_slot;
 g["__glyph$held"] = undefined;
 g.__glyph_pairs = __glyph_pairs;
