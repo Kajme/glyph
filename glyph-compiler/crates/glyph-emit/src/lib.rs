@@ -2821,7 +2821,8 @@ impl<'a> Emitter<'a> {
                     return Err(refusal);
                 }
                 if let TypeExpr::Union { variants, .. } = &t.body {
-                    self.emit_union(&t.name, &t.generics, variants)?;
+                    let open = glyph_ast::is_open_record(&t.annotations);
+                    self.emit_union(&t.name, &t.generics, variants, open)?;
                     self.emit_alias_values(t);
                     return Ok(());
                 }
@@ -3695,6 +3696,7 @@ impl<'a> Emitter<'a> {
         name: &str,
         generics: &[GenericParam],
         variants: &[UnionVariant],
+        open: bool,
     ) -> Result<(), EmitError> {
         // A record-payload field named `tag` collides with the discriminant —
         // it would both duplicate the `tag` type member and let the spread
@@ -3728,7 +3730,7 @@ impl<'a> Emitter<'a> {
         // site) and when a variant shares the union's name (the descriptor
         // `const` would collide with that variant's constructor `const`).
         if generics.is_empty() && union_descriptor_name_free(name, variants) {
-            self.emit_union_descriptor(name, variants);
+            self.emit_union_descriptor(name, variants, open);
         }
         Ok(())
     }
@@ -3740,10 +3742,10 @@ impl<'a> Emitter<'a> {
     ///
     /// The guard switches on the discriminant tag and validates the matched
     /// variant's payload: a record payload's fields are checked like a record's
-    /// (recursively, via `record_field_check`), a single-value payload's `value`
-    /// is checked against its type, and a no-payload variant passes on the tag
-    /// alone.
-    fn emit_union_descriptor(&mut self, name: &str, variants: &[UnionVariant]) {
+    /// (recursively, via `record_field_check`), with no key it does not declare
+    /// unless the union is `@open`; a single-value payload's `value` is checked
+    /// against its type, and a no-payload variant passes on the tag alone.
+    fn emit_union_descriptor(&mut self, name: &str, variants: &[UnionVariant], open: bool) {
         self.line(&format!("{}const {name} = {{", self.emit_export));
         self.indent += 1;
         self.emit_public_is(name, "", "", "", "");
@@ -3769,7 +3771,7 @@ impl<'a> Emitter<'a> {
         self.indent += 1;
         for v in variants {
             let check =
-                self.at_depth(Depth::param(DEPTH_PARAM).deeper(), || self.union_variant_check(v));
+                self.at_depth(Depth::param(DEPTH_PARAM).deeper(), || self.union_variant_check(v, open));
             self.line(&format!("case \"{}\": return {check};", v.name));
         }
         self.line("default: return false;");
@@ -8198,21 +8200,31 @@ impl<'a> Emitter<'a> {
 
     /// The payload check for a tagged-union variant whose tag has already
     /// matched (used in the union descriptor's `is`): a record payload's fields
-    /// (spread onto `value`) are checked like a record's, a single-value
-    /// payload's `value` field is checked against its type, and a no-payload
-    /// variant passes (`true`).
-    fn union_variant_check(&self, v: &UnionVariant) -> String {
+    /// (spread onto `value`, beside the tag) are checked like a record's, its
+    /// undeclared keys included; a single-value payload's `value` field is
+    /// checked against its type, and a no-payload variant passes (`true`).
+    /// `open` is the union's `@open`, which allows extra keys as a record's does.
+    fn union_variant_check(&self, v: &UnionVariant, open: bool) -> String {
         match &v.payload {
             None => "true".to_string(),
             Some(TypeExpr::Record { fields, .. }) => {
-                if fields.is_empty() {
+                let mut checks: Vec<String> =
+                    fields.iter().map(|f| self.record_field_check(f)).collect();
+                if !open {
+                    let allowed = std::iter::once(TAG)
+                        .chain(fields.iter().map(|f| f.name.as_ref()))
+                        .map(|name| format!("__k === \"{name}\""))
+                        .collect::<Vec<_>>()
+                        .join(" || ");
+                    checks.push(format!(
+                        "{}.keys(value as object).every((__k: string) => {allowed})",
+                        self.g("Object")
+                    ));
+                }
+                if checks.is_empty() {
                     "true".to_string()
                 } else {
-                    fields
-                        .iter()
-                        .map(|f| self.record_field_check(f))
-                        .collect::<Vec<_>>()
-                        .join(" && ")
+                    checks.join(" && ")
                 }
             }
             Some(ty) => self.field_value_check(ty, "(value as Record<string, unknown>).value"),
@@ -14817,13 +14829,18 @@ pub type Box<T> = { v: T, kids: Array<Box<T>> }
     #[test]
     fn union_descriptor_validates_variant_payloads() {
         // A record-payload variant's fields are validated (not just the tag),
-        // and a no-payload variant passes on the tag alone.
-        let ts = emit("module x\npub type Msg =\n  | Ping\n  | Say({ text: string })\npub fn f() {}\n");
-        assert!(ts.contains("case \"Ping\": return true;"), "{ts}");
-        assert!(
-            ts.contains("case \"Say\": return typeof (value as Record<string, unknown>).text === \"string\";"),
-            "{ts}"
-        );
+        // with no key it does not declare unless the union is `@open`, and a
+        // no-payload variant passes on the tag alone.
+        let src = "pub type Msg =\n  | Ping\n  | Say({ text: string })\npub fn f() {}\n";
+        let text = "case \"Say\": return typeof (value as Record<string, unknown>).text === \"string\"";
+        for (head, keys) in [
+            ("", " && Object.keys(value as object).every((__k: string) => __k === \"tag\" || __k === \"text\")"),
+            ("@open\n", ""),
+        ] {
+            let ts = emit(&format!("module x\n{head}{src}"));
+            assert!(ts.contains("case \"Ping\": return true;"), "{ts}");
+            assert!(ts.contains(&format!("{text}{keys};")), "{ts}");
+        }
     }
 
     #[test]

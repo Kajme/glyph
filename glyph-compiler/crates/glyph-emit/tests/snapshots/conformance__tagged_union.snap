@@ -30,8 +30,8 @@ export const Shape = {
     }
     if (__d > __glyph_MAX_DEPTH) __glyph_too_deep();
     switch ((value as { tag?: unknown }).tag) {
-      case "Circle": return typeof (value as Record<string, unknown>).radius === "number";
-      case "Square": return typeof (value as Record<string, unknown>).side === "number";
+      case "Circle": return typeof (value as Record<string, unknown>).radius === "number" && Object.keys(value as object).every((__k: string) => __k === "tag" || __k === "radius");
+      case "Square": return typeof (value as Record<string, unknown>).side === "number" && Object.keys(value as object).every((__k: string) => __k === "tag" || __k === "side");
       default: return false;
     }
   },

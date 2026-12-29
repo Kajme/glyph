@@ -20006,8 +20006,9 @@ fn a_union_whose_variant_payload_has_an_unchecked_field_is_refused_on_every_path
 
 /// A union whose every payload has a check still validates on each path,
 /// run so the arm taken is the evidence: a good `A` and a `B` are `Ok`, an
-/// `A` whose payload breaks its field (`n: 1.5` for an `int`) and an
-/// unknown tag are `Err`.
+/// `A` whose payload breaks its field (`n: 1.5` for an `int`), one carrying
+/// a key its payload does not declare, and an unknown tag are `Err`. `@open`
+/// above the union allows the extra key, as it does above a record.
 #[test]
 fn a_union_whose_payloads_are_all_checked_still_validates_on_every_path() {
     let union = "pub type U = A({ n: int }) | B\n";
@@ -20016,6 +20017,7 @@ fn a_union_whose_payloads_are_all_checked_still_validates_on_every_path() {
         ("[{\\\"tag\\\": \\\"B\\\"}]", "Ok"),
         ("[{\\\"tag\\\": \\\"A\\\", \\\"n\\\": 1.5}]", "Err"),
         ("[{\\\"tag\\\": \\\"C\\\"}]", "Err"),
+        ("[{\\\"tag\\\": \\\"A\\\", \\\"n\\\": 1, \\\"m\\\": 2}]", "Err"),
     ];
     let main = |head: &str, t: &str| {
         let mut body = format!("module main\nimport std/io {{ println }}\nimport std/json\n{head}fn main() {{\n");
@@ -20029,6 +20031,7 @@ fn a_union_whose_payloads_are_all_checked_still_validates_on_every_path() {
     };
     let cases = [
         ("local", None, None, main(union, "Array<U>")),
+        ("open", None, None, main(&format!("@open\n{union}"), "Array<U>")),
         ("record", None, None, main(&format!("{union}type W = {{ us: Array<U>, }}\n"), "W").replace("[{", "{\\\"us\\\": [{").replace("}]", "}]}")),
         ("imported", Some(format!("module model\n{union}")), None, main("import model { U }\n", "Array<U>")),
         (
@@ -20048,7 +20051,10 @@ fn a_union_whose_payloads_are_all_checked_still_validates_on_every_path() {
             write_file(&src, "rows.glyph", rows);
         }
         write_file(&src, "main.glyph", &main);
-        let want: Vec<String> = docs.iter().map(|(_, w)| w.to_string()).collect();
+        let mut want: Vec<String> = docs.iter().map(|(_, w)| w.to_string()).collect();
+        if dir == "open" {
+            want[4] = "Ok".to_string();
+        }
         assert_eq!(run_main_lines(&src), want, "{dir}:\n{main}");
     }
 }
